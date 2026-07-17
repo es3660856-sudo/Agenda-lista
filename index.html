@@ -1,0 +1,488 @@
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import { Calendar, ShoppingBasket, Plus, Trash2, X, Check, Home, Scale, Tag as TagIcon } from "lucide-react";
+
+const STORAGE_KEY = "feira-agenda-data-v1";
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+function todayISO() {
+  const d = new Date();
+  return d.toISOString().slice(0, 10);
+}
+
+function formatDatePT(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-");
+  const meses = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
+  return { dia: d, mes: meses[parseInt(m, 10) - 1], ano: y };
+}
+
+export default function App() {
+  const [tab, setTab] = useState("agenda");
+  const [events, setEvents] = useState([]);
+  const [items, setItems] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [saveState, setSaveState] = useState("idle"); // idle | saving | saved
+  const saveTimer = useRef(null);
+
+  const [showEventForm, setShowEventForm] = useState(false);
+  const [newEventDate, setNewEventDate] = useState(todayISO());
+  const [newEventDesc, setNewEventDesc] = useState("");
+
+  const [newItemName, setNewItemName] = useState("");
+  const [priceDraft, setPriceDraft] = useState({});
+
+  // load
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await window.storage.get(STORAGE_KEY, false);
+        if (res && res.value) {
+          const parsed = JSON.parse(res.value);
+          setEvents(parsed.events || []);
+          setItems(parsed.items || []);
+        }
+      } catch (e) {
+        // no data yet
+      }
+      setLoaded(true);
+    })();
+  }, []);
+
+  const persist = useCallback((nextEvents, nextItems) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    setSaveState("saving");
+    saveTimer.current = setTimeout(async () => {
+      try {
+        await window.storage.set(
+          STORAGE_KEY,
+          JSON.stringify({ events: nextEvents, items: nextItems }),
+          false
+        );
+        setSaveState("saved");
+        setTimeout(() => setSaveState("idle"), 1200);
+      } catch (e) {
+        setSaveState("idle");
+      }
+    }, 400);
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    persist(events, items);
+  }, [events, items, loaded, persist]);
+
+  // ---- Agenda actions ----
+  function addEvent() {
+    if (!newEventDesc.trim() || !newEventDate) return;
+    const ev = { id: uid(), date: newEventDate, desc: newEventDesc.trim() };
+    setEvents((prev) => [...prev, ev].sort((a, b) => a.date.localeCompare(b.date)));
+    setNewEventDesc("");
+    setNewEventDate(todayISO());
+    setShowEventForm(false);
+  }
+  function removeEvent(id) {
+    setEvents((prev) => prev.filter((e) => e.id !== id));
+  }
+
+  // ---- Shopping actions ----
+  function addItem() {
+    if (!newItemName.trim()) return;
+    const it = { id: uid(), name: newItemName.trim(), bought: false, price: null, weight: null, subtotal: null };
+    setItems((prev) => [...prev, it]);
+    setNewItemName("");
+  }
+  function removeItem(id) {
+    setItems((prev) => prev.filter((i) => i.id !== id));
+    setPriceDraft((prev) => {
+      const c = { ...prev };
+      delete c[id];
+      return c;
+    });
+  }
+  function openPricing(id) {
+    setPriceDraft((prev) => ({ ...prev, [id]: prev[id] || { price: "", weight: "" } }));
+  }
+  function cancelPricing(id) {
+    setPriceDraft((prev) => {
+      const c = { ...prev };
+      delete c[id];
+      return c;
+    });
+  }
+  function confirmPricing(id) {
+    const draft = priceDraft[id];
+    if (!draft) return;
+    const price = parseFloat(String(draft.price).replace(",", "."));
+    const weight = parseFloat(String(draft.weight).replace(",", "."));
+    const validPrice = isNaN(price) ? null : price;
+    const validWeight = isNaN(weight) ? null : weight;
+    const subtotal = validPrice !== null && validWeight !== null ? validPrice * validWeight : null;
+    setItems((prev) =>
+      prev.map((i) =>
+        i.id === id
+          ? { ...i, bought: true, price: validPrice, weight: validWeight, subtotal }
+          : i
+      )
+    );
+    cancelPricing(id);
+  }
+  function unmarkBought(id) {
+    setItems((prev) => prev.map((i) => (i.id === id ? { ...i, bought: false, price: null, weight: null, subtotal: null } : i)));
+  }
+
+  const pending = items.filter((i) => !i.bought);
+  const bought = items.filter((i) => i.bought);
+  const total = bought.reduce((sum, i) => sum + (i.subtotal != null ? i.subtotal : i.price || 0), 0);
+
+  const upcomingEvents = events;
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#F7F4EC", fontFamily: "'Work Sans', sans-serif", color: "#2B2622", paddingBottom: 40 }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700;9..144,900&family=Work+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap');
+        * { box-sizing: border-box; }
+        body { margin: 0; }
+        .tag-btn { transition: transform 0.15s ease, box-shadow 0.15s ease; }
+        .tag-btn:active { transform: scale(0.96); }
+        @keyframes stampIn {
+          0% { transform: scale(1.8) rotate(-18deg); opacity: 0; }
+          60% { transform: scale(0.95) rotate(-8deg); opacity: 1; }
+          100% { transform: scale(1) rotate(-8deg); opacity: 1; }
+        }
+        .stamp { animation: stampIn 0.35s ease-out; }
+        @keyframes slideFade {
+          from { opacity: 0; transform: translateY(8px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .enter { animation: slideFade 0.25s ease-out; }
+        @media (prefers-reduced-motion: reduce) {
+          .stamp, .enter { animation: none !important; }
+        }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: #cbbf9f; border-radius: 3px; }
+        input:focus, textarea:focus, select:focus { outline: 2px solid #E8B23D; outline-offset: 1px; }
+      `}</style>
+
+      {/* Header / signboard */}
+      <div style={{ background: "#1F4D3A", padding: "22px 18px 0", position: "relative" }}>
+        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
+          <h1
+            style={{
+              fontFamily: "'Fraunces', serif",
+              fontWeight: 900,
+              fontSize: 30,
+              color: "#F7F4EC",
+              margin: 0,
+              letterSpacing: -0.5,
+            }}
+          >
+            Agenda & Feira
+          </h1>
+          <span
+            style={{
+              fontFamily: "'Space Mono', monospace",
+              fontSize: 11,
+              color: saveState === "idle" ? "transparent" : "#E8B23D",
+              transition: "color 0.3s",
+            }}
+          >
+            {saveState === "saving" ? "salvando…" : saveState === "saved" ? "✓ salvo" : "•"}
+          </span>
+        </div>
+        <p style={{ color: "#CFE0D3", fontSize: 13, marginTop: 4, marginBottom: 18 }}>
+          Seus compromissos e sua lista de compras, num só lugar.
+        </p>
+
+        {/* Tabs styled as hanging signs */}
+        <div style={{ display: "flex", gap: 10 }}>
+          <button
+            onClick={() => setTab("agenda")}
+            className="tag-btn"
+            style={{
+              flex: 1,
+              border: "none",
+              cursor: "pointer",
+              padding: "10px 14px",
+              borderRadius: "10px 10px 0 0",
+              background: tab === "agenda" ? "#F7F4EC" : "#2C6248",
+              color: tab === "agenda" ? "#1F4D3A" : "#CFE0D3",
+              fontFamily: "'Fraunces', serif",
+              fontWeight: 700,
+              fontSize: 15,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+            }}
+          >
+            <Calendar size={16} /> Agenda
+          </button>
+          <button
+            onClick={() => setTab("feira")}
+            className="tag-btn"
+            style={{
+              flex: 1,
+              border: "none",
+              cursor: "pointer",
+              padding: "10px 14px",
+              borderRadius: "10px 10px 0 0",
+              background: tab === "feira" ? "#F7F4EC" : "#2C6248",
+              color: tab === "feira" ? "#1F4D3A" : "#CFE0D3",
+              fontFamily: "'Fraunces', serif",
+              fontWeight: 700,
+              fontSize: 15,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+            }}
+          >
+            <ShoppingBasket size={16} /> Feira
+          </button>
+        </div>
+      </div>
+
+      {/* AGENDA TAB */}
+      {tab === "agenda" && (
+        <div className="enter" style={{ padding: "18px 16px" }}>
+          {upcomingEvents.length === 0 && !showEventForm && (
+            <div style={{ textAlign: "center", padding: "50px 20px", color: "#8a8378" }}>
+              <Calendar size={32} style={{ opacity: 0.5 }} />
+              <p style={{ fontSize: 14, marginTop: 10 }}>Nenhum compromisso ainda.<br />Toque em "+" para marcar o primeiro.</p>
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {upcomingEvents.map((ev) => {
+              const dt = formatDatePT(ev.date);
+              return (
+                <div
+                  key={ev.id}
+                  className="enter"
+                  style={{
+                    display: "flex",
+                    background: "#fff",
+                    borderRadius: 12,
+                    overflow: "hidden",
+                    boxShadow: "0 1px 3px rgba(43,38,34,0.12)",
+                  }}
+                >
+                  <div
+                    style={{
+                      background: "#E8B23D",
+                      color: "#2B2622",
+                      minWidth: 64,
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: "10px 6px",
+                      fontFamily: "'Space Mono', monospace",
+                    }}
+                  >
+                    <div style={{ fontSize: 22, fontWeight: 700, lineHeight: 1 }}>{dt.dia}</div>
+                    <div style={{ fontSize: 11, letterSpacing: 1 }}>{dt.mes}</div>
+                  </div>
+                  <div style={{ flex: 1, padding: "12px 14px", display: "flex", alignItems: "center" }}>
+                    <p style={{ margin: 0, fontSize: 14.5, lineHeight: 1.4 }}>{ev.desc}</p>
+                  </div>
+                  <button
+                    onClick={() => removeEvent(ev.id)}
+                    aria-label="Excluir compromisso"
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      color: "#C1443C",
+                      padding: "0 14px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {showEventForm && (
+            <div className="enter" style={{ marginTop: 14, background: "#fff", borderRadius: 12, padding: 14, boxShadow: "0 1px 3px rgba(43,38,34,0.12)" }}>
+              <label style={{ fontSize: 12, color: "#8a8378", fontWeight: 600 }}>DATA</label>
+              <input
+                type="date"
+                value={newEventDate}
+                onChange={(e) => setNewEventDate(e.target.value)}
+                style={{ width: "100%", padding: "8px 10px", marginTop: 4, marginBottom: 10, borderRadius: 8, border: "1px solid #ddd6c4", fontFamily: "'Work Sans', sans-serif", fontSize: 14 }}
+              />
+              <label style={{ fontSize: 12, color: "#8a8378", fontWeight: 600 }}>DESCRIÇÃO</label>
+              <textarea
+                value={newEventDesc}
+                onChange={(e) => setNewEventDesc(e.target.value)}
+                placeholder="Ex: Consulta médica às 14h"
+                rows={2}
+                style={{ width: "100%", padding: "8px 10px", marginTop: 4, marginBottom: 12, borderRadius: 8, border: "1px solid #ddd6c4", fontFamily: "'Work Sans', sans-serif", fontSize: 14, resize: "none" }}
+              />
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  onClick={addEvent}
+                  className="tag-btn"
+                  style={{ flex: 1, background: "#1F4D3A", color: "#fff", border: "none", borderRadius: 8, padding: "10px 0", fontWeight: 600, cursor: "pointer" }}
+                >
+                  Salvar
+                </button>
+                <button
+                  onClick={() => setShowEventForm(false)}
+                  className="tag-btn"
+                  style={{ background: "#eee7d6", color: "#2B2622", border: "none", borderRadius: 8, padding: "10px 16px", fontWeight: 600, cursor: "pointer" }}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!showEventForm && (
+            <button
+              onClick={() => setShowEventForm(true)}
+              className="tag-btn"
+              style={{
+                marginTop: 16,
+                width: "100%",
+                background: "#1F4D3A",
+                color: "#fff",
+                border: "none",
+                borderRadius: 12,
+                padding: "13px 0",
+                fontWeight: 700,
+                fontSize: 14.5,
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+              }}
+            >
+              <Plus size={17} /> Novo compromisso
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* FEIRA TAB */}
+      {tab === "feira" && (
+        <div className="enter" style={{ padding: "18px 16px" }}>
+          {/* add item */}
+          <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+            <input
+              value={newItemName}
+              onChange={(e) => setNewItemName(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addItem()}
+              placeholder="Adicionar produto (ex: Tomate)"
+              style={{ flex: 1, padding: "11px 12px", borderRadius: 10, border: "1px solid #ddd6c4", fontSize: 14, background: "#fff" }}
+            />
+            <button
+              onClick={addItem}
+              className="tag-btn"
+              style={{ background: "#1F4D3A", border: "none", color: "#fff", borderRadius: 10, padding: "0 16px", cursor: "pointer" }}
+            >
+              <Plus size={18} />
+            </button>
+          </div>
+
+          {/* running total */}
+          {bought.length > 0 && (
+            <div
+              style={{
+                background: "#2B2622",
+                color: "#E8B23D",
+                borderRadius: 12,
+                padding: "12px 16px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 18,
+                fontFamily: "'Space Mono', monospace",
+              }}
+            >
+              <span style={{ fontSize: 12, color: "#CFC6B0", letterSpacing: 1 }}>TOTAL NA FEIRA</span>
+              <span style={{ fontSize: 22, fontWeight: 700 }}>R$ {total.toFixed(2).replace(".", ",")}</span>
+            </div>
+          )}
+
+          {/* pending: em casa */}
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8, color: "#8a8378" }}>
+            <Home size={14} />
+            <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.5 }}>EM CASA · {pending.length}</span>
+          </div>
+
+          {pending.length === 0 && (
+            <p style={{ fontSize: 13, color: "#a89f8c", marginBottom: 18 }}>Nada pendente. Adicione produtos acima.</p>
+          )}
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 24 }}>
+            {pending.map((it) => {
+              const isPricing = !!priceDraft[it.id];
+              return (
+                <div
+                  key={it.id}
+                  className="enter"
+                  style={{
+                    position: "relative",
+                    background: "#EFE6CC",
+                    border: "1px dashed #c9b98a",
+                    borderRadius: "6px 6px 6px 6px",
+                    padding: isPricing ? "12px 12px 10px" : "10px 12px",
+                    minWidth: isPricing ? 220 : 130,
+                    transform: "rotate(-1deg)",
+                  }}
+                >
+                  {/* string hole */}
+                  <div style={{ position: "absolute", top: -6, left: 14, width: 10, height: 10, borderRadius: "50%", background: "#F7F4EC", border: "1px solid #c9b98a" }} />
+                  {!isPricing ? (
+                    <>
+                      <div style={{ fontSize: 14.5, fontWeight: 600, marginBottom: 8, paddingRight: 4 }}>{it.name}</div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          onClick={() => openPricing(it.id)}
+                          className="tag-btn"
+                          style={{ flex: 1, background: "#1F4D3A", color: "#fff", border: "none", borderRadius: 6, padding: "6px 0", fontSize: 12, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 4 }}
+                        >
+                          <Scale size={12} /> Pesar
+                        </button>
+                        <button
+                          onClick={() => removeItem(it.id)}
+                          aria-label="Remover produto"
+                          style={{ border: "none", background: "transparent", color: "#C1443C", cursor: "pointer", padding: "0 4px" }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>{it.name}</div>
+                      <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          placeholder="Peso/Qtd"
+                          value={priceDraft[it.id].weight}
+                          onChange={(e) => setPriceDraft((p) => ({ ...p, [it.id]: { ...p[it.id], weight: e.target.value } }))}
+                          style={{ width: "50%", padding: "6px 8px", borderRadius: 6, border: "1px solid #c9b98a", fontFamily: "'Space Mono', monospace", fontSize: 13 }}
+                        />
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          placeholder="R$/un"
+                          value={priceDraft[it.id].price}
+                          onChange={(e) => setPriceDraft((p) => ({ ...p, [it.id]: { ...p[it.id], price: e.target.value } }))}
+                          style={{ width: "50%", padding: "6px 8px", borderRadius: 6, border: "1px solid #c9b98a", fontFamily: "'Space Mono', monospace", fontSize: 13 }}
+                        />
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          onClick={() => confirmPricing(it.id)}
+                          className="tag-btn"
+                          style={{ flex: 1, background: "#1F4D3A", color: "#fff", border: "none", borderRadius: 6, padding: "6px 0", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
+                        >
+                          <Check size={13} style={{ verticalAlign: "-2px" }} /> 
